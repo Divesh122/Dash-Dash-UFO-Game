@@ -1,0 +1,43 @@
+/* Neon -- centered arcade UI for Dash Dash UFO */
+:root{
+  --bg:#040712;
+  --panel: rgba(255,255,255,0.03);
+  --neon1: #7CE7FF;
+  --neon2: #FF6FD8;
+  --accent: linear-gradient(90deg,var(--neon1),var(--neon2));
+  --muted:#9aa7c7;
+  --glass: rgba(255,255,255,0.03);
+}
+*{box-sizing:border-box}
+body,html{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:var(--bg);color:#eaf6ff}
+.centered{display:grid;grid-template-columns:1fr 320px;grid-template-rows:auto 1fr auto;gap:18px;min-height:100vh;padding:18px}
+.topbar{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent)}
+.brand{font-weight:900;letter-spacing:1px}
+.btn{padding:8px 12px;border-radius:8px;border:none;background:var(--neon1);color:#012;cursor:pointer;font-weight:700}
+.btn.ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:inherit}
+.stage{display:flex;align-items:center;justify-content:center}
+.arcade{display:flex;align-items:center;justify-content:center;width:100%}
+.screen-shell{width:720px;max-width:92vw;border-radius:14px;padding:12px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));box-shadow:0 14px 40px rgba(0,0,0,0.6)}
+.canvas-wrap{position:relative;border-radius:12px;margin:6px auto;background:linear-gradient(180deg,#010618,#041827);padding:8px;display:flex;align-items:center;justify-content:center}
+canvas{display:block;border-radius:8px;background:radial-gradient(600px 300px at 10% 10%, rgba(124,231,255,0.02), transparent);width:100%;height:480px;max-width:100%}
+.overlay{position:absolute;inset:8px;display:grid;place-items:center}
+.overlay.hidden{display:none}
+.hud-row{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:8px}
+.stat label{font-size:12px;color:var(--muted);display:block}
+.big{font-size:32px;font-weight:900;color:var(--neon1)}
+.controls-row{display:flex;gap:10px;align-items:center;margin-top:8px}
+.ad-slot{margin-left:auto;padding:6px 12px;border-radius:8px;background:rgba(255,255,255,0.02);border:1px dashed rgba(255,255,255,0.03);color:var(--muted)}
+.sidepanel{grid-column:2/3;padding:0 6px}
+.panel{background:var(--panel);padding:12px;border-radius:10px;margin-bottom:12px}
+.foot{grid-column:1/-1;padding:8px 12px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent);display:flex;justify-content:space-between}
+.muted{color:var(--muted);font-size:13px}
+.new-high{position:absolute;left:18px;top:18px;background:linear-gradient(90deg,#FFD166,#7CE7FF);color:#041226;padding:8px 12px;border-radius:8px;font-weight:900;opacity:0;transform:scale(.96);transition:all .45s cubic-bezier(.2,.9,.2,1)}
+.modal{position:fixed;inset:0;display:grid;place-items:center;background:rgba(0,0,0,0.5)}
+.modal.hidden{display:none}
+.modal-card{background:#071026;padding:14px;border-radius:10px;min-width:320px;border:1px solid rgba(255,255,255,0.03)}
+/* responsive */
+@media (max-width:980px){
+  .centered{grid-template-columns:1fr;grid-template-rows:auto 1fr auto}
+  .sidepanel{grid-column:1/-1}
+  canvas{height:420px}
+}

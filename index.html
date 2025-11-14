@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=0" />
+<title>Dash Dash UFO — Neon Prototype (Single File)</title>
+<style>
+:root{
+  --bg:#050507;
+  --neon:#00ffff;
+  --accent:#ff00ff;
+  --ui:#cbd5e1;
+}
+html,body{height:100%;margin:0;background:var(--bg);-webkit-tap-highlight-color:transparent;font-family:Inter,system-ui,Arial;}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px}
+canvas{background:linear-gradient(180deg,#020204 0%, #07070a 100%);box-shadow: 0 10px 40px rgba(0,0,0,0.6);border-radius:12px;touch-action:none}
+#topbar{width:100%;max-width:920px;display:flex;justify-content:space-between;align-items:center;padding:6px 12px;color:var(--ui);box-sizing:border-box}
+#leftStats{font-weight:700}
+.small{font-size:13px;opacity:0.9}
+.controls{display:flex;gap:8px}
+button{background:linear-gradient(90deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));border:1px solid rgba(255,255,255,0.06);padding:8px 12px;border-radius:10px;color:var(--ui);font-weight:700;cursor:pointer}
+.panel{pointer-events:auto;background:rgba(0,0,0,0.6);backdrop-filter:blur(4px);border-radius:12px;padding:16px;color:var(--ui);text-align:center;width:320px}
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.hint{opacity:0.85;font-size:13px;margin-top:8px}
+.footer{color:rgba(255,255,255,0.25);font-size:12px}
+.shop-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.skin-card{border-radius:8px;padding:8px;border:1px solid rgba(255,255,255,0.04);text-align:center;cursor:pointer}
+.locked{opacity:0.45}
+.badge{font-size:12px;padding:4px 6px;border-radius:8px;background:rgba(255,255,255,0.03);display:inline-block;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="topbar">
+    <div id="leftStats"><span id="score">0.0</span>s • Top <span id="best">0.0</span>s</div>
+    <div class="controls">
+      <button id="playBtn">Play</button>
+      <button id="shopBtn">Shop</button>
+      <button id="adBtn">Watch (Sim) Ad</button>
+    </div>
+  </div>
+
+  <canvas id="c"></canvas>
+  <div class="footer small">Controls: Swipe up/down or Arrow ↑ / ↓. Press K to cycle skins. Click canvas to restart when dead.</div>
+</div>
+
+<div id="overlay" class="overlay"></div>
+
+<script>
+/* Dash Dash UFO — Neon 3-Lane HTML5 prototype (single file)
+   - Playable core loop
+   - Simulated rewarded-ad continue (replace stub with real ad SDK)
+   - Skins shop (unlock via "watch ad" or time currency)
+   - Lightweight, production-ready single file
+*/
+
+(() => {
+  // --- Canvas setup
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', {alpha:false});
+  let W = Math.min(window.innerWidth - 24, 900);
+  let H = Math.min(window.innerHeight - 140, 700);
+  const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  function setSize(){
+    W = Math.min(window.innerWidth - 24, 900);
+    H = Math.min(window.innerHeight - 140, 700);
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  setSize(); window.addEventListener('resize', setSize);
+
+  // --- Lanes & layout
+  const laneCount = 3;
+  function lanesYFor(H){
+    const gap = H / 6;
+    return [H/2 - gap, H/2, H/2 + gap];
+  }
+  let lanesY = lanesYFor(H);
+
+  // --- Player
+  const player = {
+    x: Math.max(80, W*0.12),
+    lane: 1, y: 0, targetY: 0,
+    radius: Math.max(14, W*0.018),
+    colorIndex: 0
+  };
+
+  const skins = [
+    {id:'cyan', stroke:'#00FFFF', fill:'#00121a', price:0},
+    {id:'magenta', stroke:'#FF0066', fill:'#14020a', price:50},
+    {id:'lime', stroke:'#7CFF00', fill:'#081202', price:120},
+  ];
+
+  // load locked/unlocked skins
+  const unlockedSkins = new Set(JSON.parse(localStorage.getItem('dd_ufo_skins')||'[0]'));
+  const selectedSkinIdx = parseInt(localStorage.getItem('dd_ufo_skin_sel')||'0');
+
+  // --- Game variables
+  let obstacles = [];
+  let dead = false;
+  let running = false;
+  let startTime = 0;
+  let elapsed = 0;
+  let lastSpawn = 0;
+  let spawnInterval = 1200;
+  let baseSpeed = 180; // px/s
+  let speedMultiplier = 1;
+  let lastFrame = performance.now();
+  let timeSinceSpeedInc = 0;
+  let narrowCooldown = 0;
+  let best = parseFloat(localStorage.getItem('dd_ufo_best')||'0');
+  document.getElementById('best').innerText = best.toFixed(1);
+  let totalCurrency = parseInt(localStorage.getItem('dd_ufo_currency')||'0'); // time-played currency for buying skins
+
+  // --- Audio
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  const master = audioCtx.createGain(); master.gain.value = 0.95; master.connect(audioCtx.destination);
+  function sfx(freq=880,t=0.06,type='sine',gain=0.06){ const o=audioCtx.createOscillator(),g=audioCtx.createGain(); o.type=type; o.frequency.value=freq; g.gain.value=gain; o.connect(g); g.connect(master); o.start(); g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+t); o.stop(audioCtx.currentTime+t+0.02); }
+  const sfxPop = ()=>sfx(450,0.12,'square',0.14);
+  const sfxWhoosh = ()=>sfx(180,0.06,'sawtooth',0.06);
+  const sfxTing = ()=>sfx(1400,0.04,'sine',0.06);
+
+  // --- Helpers
+  function getPhase(t){
+    if(t < 20) return 1;
+    if(t < 45) return 2;
+    if(t < 80) return 3;
+    return 4;
+  }
+
+  // --- Obstacles
+  function spawnObstacle(pattern){
+    const lane = pattern && typeof pattern.lane === 'number' ? pattern.lane : Math.floor(Math.random()*laneCount);
+    const kind = pattern && pattern.kind ? pattern.kind : 'bar';
+    const w = 24 + Math.random()*28;
+    const h = 24 + Math.random()*18;
+    const x = W + 80 + Math.random()*100;
+    obstacles.push({
+      x, lane, w, h, kind,
+      blink: pattern && pattern.blink ? true : false,
+      vx: baseSpeed
+    });
+  }
+
+  function scheduleSpawn(t){
+    const phase = getPhase(t);
+    if(phase === 1) spawnInterval = 1100 + Math.random()*300;
+    else if(phase === 2) spawnInterval = 800 + Math.random()*250;
+    else if(phase === 3) spawnInterval = 520 + Math.random()*160;
+    else spawnInterval = 360 + Math.random()*120;
+
+    const chance = Math.random();
+    if(phase >= 3 && chance < 0.18){
+      const gap = Math.floor(Math.random()*3);
+      for(let i=0;i<3;i++) if(i!==gap) spawnObstacle({lane:i,kind:'wall'});
+    } else if(phase === 4 && chance < 0.30){
+      const a = Math.floor(Math.random()*3), b = Math.floor(Math.random()*3);
+      spawnObstacle({lane:a, kind:'bar'});
+      setTimeout(()=>spawnObstacle({lane:b, kind:'bar'}), 120);
+    } else if(phase === 4 && chance < 0.40){
+      const l = Math.floor(Math.random()*3);
+      spawnObstacle({lane:l, kind:'bar', blink:true});
+    } else {
+      spawnObstacle();
+    }
+  }
+
+  // --- Input: touch swipe + mouse + keyboard
+  let touchStartY = null;
+  function onTouchStart(e){ const t = e.touches ? e.touches[0] : e; touchStartY = t.clientY; }
+  function onTouchEnd(e){
+    if(touchStartY == null) return;
+    const t = e.changedTouches ? e.changedTouches[0] : e;
+    const dy = t.clientY - touchStartY;
+    touchStartY = null;
+    if(Math.abs(dy) > 30){
+      if(dy < 0) moveUp(); else moveDown();
+    } else {
+      // tap
+      if(dead) restartGame();
+      else sfxWhoosh();
+    }
+  }
+  function moveUp(){ if(dead || !running) return; player.lane = Math.max(0, player.lane-1); player.targetY = lanesY[player.lane]; sfxWhoosh(); }
+  function moveDown(){ if(dead || !running) return; player.lane = Math.min(laneCount-1, player.lane+1); player.targetY = lanesY[player.lane]; sfxWhoosh(); }
+
+  window.addEventListener('touchstart', onTouchStart, {passive:true});
+  window.addEventListener('touchend', onTouchEnd, {passive:true});
+  window.addEventListener('mousedown', onTouchStart);
+  window.addEventListener('mouseup', onTouchEnd);
+
+  window.addEventListener('keydown', (e)=>{
+    if(e.key === 'ArrowUp') moveUp();
+    if(e.key === 'ArrowDown') moveDown();
+    if(e.key === 'k') { player.colorIndex = (player.colorIndex+1)%skins.length; saveSkinSel(); playTinyBeep(); }
+    if(e.key === ' ' && dead) restartGame();
+  });
+
+  function playTinyBeep(){ sfx(700,0.06,'sine',0.06); }
+  function saveSkinSel(){ localStorage.setItem('dd_ufo_skin_sel', player.colorIndex.toString()); }
+
+  // --- Collision detection (circle vs rect)
+  function checkCollisions(){
+    for(let ob of obstacles){
+      if(!ob.visible && ob.blink) continue;
+      const ox = ob.x, oy = lanesY[ob.lane];
+      const w = ob.w, h = ob.h;
+      const rx = ox - w/2, ry = oy - h/2;
+      const cx = Math.max(rx, Math.min(player.x, rx+w));
+      const cy = Math.max(ry, Math.min(player.y, ry+h));
+      const dx = player.x - cx, dy = player.y - cy;
+      if(dx*dx + dy*dy < (player.radius*player.radius)) return ob;
+    }
+    return null;
+  }
+
+  // --- Narrow-escape detection
+  function detectNarrowEscapes(dt){
+    narrowCooldown -= dt;
+    for(let ob of obstacles){
+      if(!ob._near_issued && !ob.passed && (ob.x + ob.w/2 < player.x + 8)){
+        const dy = Math.abs(lanesY[ob.lane] - player.y);
+        if(dy > player.radius*0.8 && Math.abs((ob.x + ob.w/2) - player.x) < 22){
+          if(narrowCooldown <= 0){ sfxTing(); narrowCooldown = 0.6; }
+        }
+        ob._near_issued = true;
+      }
+    }
+  }
+
+  // --- UI helpers
+  const overlay = document.getElementById('overlay');
+  function showPanel(html){
+    overlay.innerHTML = '';
+    const div = document.createElement('div'); div.className='panel'; div.innerHTML = html;
+    overlay.appendChild(div); overlay.style.pointerEvents='auto';
+    return div;
+  }
+  function hideOverlay(){ overlay.innerHTML=''; overlay.style.pointerEvents='none'; }
+
+  // Start panel
+  function showStart(){
+    const html = `<div style="font-size:20px;font-weight:900">Dash Dash UFO</div>
+    <div class="small" style="margin-top:8px">Neon 3-lane prototype — tap Play to start</div>
+    <div style="margin-top:12px"><button id="p1">Play</button></div>
+    <div class="hint">Controls: Swipe / Arrow keys. Press K to cycle skins.</div>`;
+    const p = showPanel(html);
+    p.querySelector('#p1').onclick = ()=>{ hideOverlay(); startGame(); };
+  }
+
+  // Game over panel
+  function showGameOverPanel(sec){
+    const html = `<div style="font-size:20px;font-weight:900">You Crashed</div>
+      <div class="small" style="margin-top:8px">Time: ${sec.toFixed(2)}s</div>
+      <div class="small" style="margin-top:6px">Top: ${best.toFixed(2)}s</div>
+      <div style="margin-top:10px">
+        <button id="rBtn">Restart</button>
+        <button id="contBtn" style="margin-left:8px">Continue (Watch Ad)</button>
+      </div>
+      <div class="hint">Tip: Watch ad to continue once per death (simulated here).</div>`;
+    const p = showPanel(html);
+    p.querySelector('#rBtn').onclick = ()=>{ hideOverlay(); restartGame(); };
+    p.querySelector('#contBtn').onclick = ()=>{ simulateRewardedAd(true); };
+  }
+
+  // Shop panel
+  function showShop(){
+    let html = `<div style="font-size:18px;font-weight:800">Skins Shop</div>
+      <div class="small" style="margin-top:8px">Currency: <span id="cur">${totalCurrency}</span></div>
+      <div class="shop-grid">`;
+    for(let i=0;i<skins.length;i++){
+      const s = skins[i];
+      const unlocked = unlockedSkins.has(i) || s.price===0;
+      html += `<div class="skin-card ${unlocked ? '' : 'locked'}" data-idx="${i}">
+                 <div style="height:40px;border-radius:6px;background:${s.fill};border:2px solid ${s.stroke}"></div>
+                 <div style="font-weight:700;margin-top:6px">${s.id}</div>
+                 <div class="badge">${unlocked ? (i===player.colorIndex ? 'Equipped' : 'Equip') : s.price+' ✦'}</div>
+               </div>`;
+    }
+    html += `</div>
+      <div style="margin-top:10px"><button id="closeShop">Close</button></div>`;
+    const p = showPanel(html);
+    p.querySelector('#closeShop').onclick = ()=>{ hideOverlay(); updateTopBar(); };
+    p.querySelectorAll('.skin-card').forEach(card=>{
+      card.onclick = ()=>{
+        const idx = parseInt(card.dataset.idx);
+        const s = skins[idx];
+        const unlocked = unlockedSkins.has(idx) || s.price===0;
+        if(unlocked){
+          player.colorIndex = idx; saveSkinSel(); updateShopPanel(); updateTopBar();
+          playTinyBeep();
+          // refresh labels
+          updateShopPanel();
+        } else {
+          // try buying with currency or watch ad
+          if(totalCurrency >= s.price){
+            totalCurrency -= s.price; localStorage.setItem('dd_ufo_currency', totalCurrency.toString());
+            unlockedSkins.add(idx); localStorage.setItem('dd_ufo_skins', JSON.stringify(Array.from(unlockedSkins)));
+            player.colorIndex = idx; saveSkinSel(); updateShopPanel(); updateTopBar(); playTinyBeep();
+          } else {
+            // prompt watch ad to unlock
+            if(confirm('Not enough currency. Watch an ad to unlock this skin now? (simulated)')) simulateRewardedAd(false, idx);
+          }
+        }
+      };
+    });
+  }
+  function updateShopPanel(){
+    const curEl = overlay.querySelector('#cur'); if(curEl) curEl.innerText = totalCurrency;
+    overlay.querySelectorAll('.skin-card').forEach(card=>{
+      const idx = parseInt(card.dataset.idx), s = skins[idx];
+      const unlocked = unlockedSkins.has(idx) || s.price===0;
+      const badge = card.querySelector('.badge');
+      if(unlocked) badge.innerText = (idx===player.colorIndex ? 'Equipped' : 'Equip');
+      else badge.innerText = s.price + ' ✦';
+      card.classList.toggle('locked', !unlocked);
+    });
+  }
+
+  // --- Simulated Rewarded Ad (stub)
+  // Replace simulateRewardedAd() with real ad SDK integration (e.g., Google H5/Game SDK).
+  function simulateRewardedAd(contAfterDeath=false, unlockSkinIdx=null){
+    // show simple overlay "watching ad" for 2.5s, then grant reward
+    const p = showPanel('<div style="font-size:18px;font-weight:800">Watching ad…</div><div class="small" style="margin-top:8px">Please wait</div>');
+    setTimeout(()=>{
+      hideOverlay();
+      // reward logic:
+      if(contAfterDeath){
+        // continue: allow player to resume from death — remove one obstacle and restore small speed
+        // We allow a one-time continue per death here.
+        dead = false; running = true;
+        // nudge obstacles to the right slightly so player has a gap
+        obstacles.forEach(o=> o.x += 120);
+        master.gain.setTargetAtTime(0.95,audioCtx.currentTime,0.02);
+        sfx(600,0.06,'triangle',0.06);
+      }
+      if(typeof unlockSkinIdx === 'number'){
+        unlockedSkins.add(unlockSkinIdx);
+        localStorage.setItem('dd_ufo_skins', JSON.stringify(Array.from(unlockedSkins)));
+        player.colorIndex = unlockSkinIdx; saveSkinSel();
+        alert('Skin unlocked!');
+      }
+      // small currency reward
+      totalCurrency += 12; localStorage.setItem('dd_ufo_currency', totalCurrency.toString());
+      updateTopBar();
+    }, 2500);
+  }
+
+  // Hook real ad action to the top "adBtn" and the shop unlock path
+  document.getElementById('adBtn').onclick = ()=> simulateRewardedAd(false);
+
+  // --- Game logic: update & render
+  function startGame(){
+    // reset
+    obstacles = [];
+    dead = false; running = true; startTime = performance.now(); elapsed = 0; lastSpawn = 0;
+    spawnInterval = 1100; speedMultiplier = 1; timeSinceSpeedInc = 0;
+    player.lane = 1; player.targetY = lanesY[1]; player.y = player.targetY;
+    requestAnimationFrame(loop);
+  }
+  function restartGame(){
+    // restart preserving best & currency & skins
+    startGame();
+  }
+
+  function loop(now){
+    const dt = Math.min(0.040, (now - lastFrame)/1000);
+    lastFrame = now;
+    if(running && !dead) elapsed = (now - startTime)/1000;
+    // phases
+    timeSinceSpeedInc += dt;
+    if(timeSinceSpeedInc >= 10){
+      speedMultiplier *= 1.13;
+      timeSinceSpeedInc = 0;
+      sfx(220 + Math.random()*120,0.08,'sawtooth',0.06);
+    }
+    const phase = getPhase(elapsed);
+    const phaseMult = 1 + (phase-1)*0.22;
+    const speed = baseSpeed * speedMultiplier * phaseMult;
+
+    // spawn timing
+    lastSpawn += dt*1000;
+    if(lastSpawn > spawnInterval && !dead && running){
+      scheduleSpawn(elapsed);
+      lastSpawn = 0;
+    }
+
+    // update obstacles
+    for(let ob of obstacles){
+      if(ob.blink){
+        ob._blinkTimer = (ob._blinkTimer || 0) + dt;
+        ob.visible = (Math.floor(ob._blinkTimer*5) % 2) === 0;
+      } else ob.visible = true;
+      ob.x -= speed * dt;
+    }
+    // remove off-screen
+    obstacles = obstacles.filter(o => o.x + o.w > -120);
+
+    // player smoothing
+    player.y += (player.targetY - player.y) * Math.min(0.28, 8*dt);
+
+    // collision
+    if(!dead){
+      const hit = checkCollisions();
+      if(hit){
+        dead = true; running = false;
+        sfxPop();
+        master.gain.setTargetAtTime(0.2, audioCtx.currentTime, 0.02);
+        if(elapsed > best){ best = elapsed; localStorage.setItem('dd_ufo_best', best.toFixed(2)); document.getElementById('best').innerText = best.toFixed(1); }
+        showGameOverPanel(elapsed);
+      }
+    }
+
+    detectNarrowEscapes(dt);
+
+    // draw frame
+    drawFrame(now, phase, speed);
+
+    // update UI
+    document.getElementById('score').innerText = elapsed.toFixed(2);
+
+    if(running) requestAnimationFrame(loop);
+  }
+
+  // --- Rendering
+  function drawFrame(now, phase, speed){
+    // clear
+    ctx.clearRect(0,0,W,H);
+
+    // background
+    ctx.fillStyle = '#06060a'; ctx.fillRect(0,0,W,H);
+    // subtle vignette
+    const grad = ctx.createRadialGradient(W/2,H/2,10,W/2,H/2,Math.max(W,H));
+    grad.addColorStop(0,'rgba(10,12,14,0)'); grad.addColorStop(1,'rgba(0,0,0,0.6)');
+    ctx.fillStyle = grad; ctx.fillRect(0,0,W,H);
+
+    // lanes
+    ctx.save();
+    for(let i=0;i<laneCount;i++){
+      const y = lanesY[i];
+      ctx.beginPath(); ctx.moveTo(0,y+60); ctx.lineTo(W,y+60);
+      ctx.strokeStyle = 'rgba(0,255,255,0.04)'; ctx.lineWidth = 2; ctx.stroke();
+
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y);
+      const skin = skins[player.colorIndex];
+      ctx.strokeStyle = skin.stroke; ctx.shadowColor = skin.stroke; ctx.shadowBlur = 20; ctx.lineWidth = 3; ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+
+    // obstacles
+    ctx.save();
+    for(let ob of obstacles){
+      if(!ob.visible) continue;
+      const x = ob.x, y = lanesY[ob.lane];
+      ctx.save(); ctx.translate(x,y);
+      ctx.shadowBlur = 18; ctx.shadowColor = skins[player.colorIndex].stroke;
+      ctx.fillStyle = 'rgba(255,255,255,0.03)'; ctx.fillRect(-ob.w/2, -ob.h/2, ob.w, ob.h);
+      ctx.lineWidth = 2; ctx.strokeStyle = skins[player.colorIndex].stroke; ctx.strokeRect(-ob.w/2,-ob.h/2,ob.w,ob.h);
+      ctx.beginPath(); ctx.moveTo(-ob.w/2+6,0); ctx.lineTo(ob.w/2-6,0); ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // player
+    ctx.save();
+    const skin = skins[player.colorIndex];
+    ctx.beginPath(); ctx.arc(player.x, player.y, player.radius+6, 0, Math.PI*2);
+    ctx.fillStyle = skin.stroke + '22'; ctx.shadowColor = skin.stroke; ctx.shadowBlur = 28; ctx.fill();
+    ctx.beginPath(); ctx.arc(player.x, player.y, player.radius, 0, Math.PI*2); ctx.fillStyle = skin.fill; ctx.fill();
+    ctx.lineWidth = 2.2; ctx.strokeStyle = skin.stroke; ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- UI topbar updates
+  function updateTopBar(){
+    document.getElementById('best').innerText = best.toFixed(1);
+    // (currency shown in shop)
+  }
+  updateTopBar();
+
+  // --- Start / Play / Shop buttons
+  document.getElementById('playBtn').onclick = ()=>{
+    hideOverlay(); startGame();
+  };
+  document.getElementById('shopBtn').onclick = ()=>{
+    showShop();
+  };
+
+  // helper to show start screen initially
+  showStart();
+
+  // --- Track and save skin selection/currency on unload
+  function saveState(){
+    localStorage.setItem('dd_ufo_skins', JSON.stringify(Array.from(unlockedSkins)));
+    localStorage.setItem('dd_ufo_skin_sel', player.colorIndex.toString());
+    localStorage.setItem('dd_ufo_currency', totalCurrency.toString());
+  }
+  window.addEventListener('beforeunload', saveState);
+
+  // --- small helper beep for button feedback
+  function tinyClick(){ sfx(800,0.06,'sine',0.05); }
+
+  // --- adjust lanes on window resize (recalculate)
+  window.addEventListener('resize', ()=>{
+    setSize();
+    lanesY = lanesYFor(H);
+    player.x = Math.max(80, W*0.12);
+    player.targetY = lanesY[player.lane]; player.y = player.targetY;
+  });
+
+  // --- expose some functions for debugging in console
+  window.DashUFO = {
+    spawnObstacle, obstacles, startGame, restartGame, simulateRewardedAd
+  };
+
+  // --- initial placement & skin defaults
+  player.lane = 1; lanesY = lanesYFor(H); player.targetY = lanesY[player.lane]; player.y = player.targetY;
+  if(selectedSkinIdx >= 0 && selectedSkinIdx < skins.length) player.colorIndex = selectedSkinIdx;
+  // ensure default skin unlocked
+  unlockedSkins.add(0); localStorage.setItem('dd_ufo_skins', JSON.stringify(Array.from(unlockedSkins)));
+
+  // small helper to update shop overlay content when open
+  function updateShopPanel(){ const curEl = overlay.querySelector('#cur'); if(curEl) curEl.innerText = totalCurrency; const cards = overlay.querySelectorAll('.skin-card'); cards.forEach(card=>{ const idx = parseInt(card.dataset.idx); const s = skins[idx]; const unlocked = unlockedSkins.has(idx) || s.price===0; const badge = card.querySelector('.badge'); if(unlocked) badge.innerText = (idx===player.colorIndex ? 'Equipped' : 'Equip'); else badge.innerText = s.price + ' ✦'; card.classList.toggle('locked', !unlocked); }); }
+  // modify showShop to use updateShopPanel when overlay exists
+  function showShop(){
+    let html = `<div style="font-size:18px;font-weight:800">Skins Shop</div>
+      <div class="small" style="margin-top:8px">Currency: <span id="cur">${totalCurrency}</span></div>
+      <div class="shop-grid">`;
+    for(let i=0;i<skins.length;i++){
+      const s = skins[i];
+      const unlocked = unlockedSkins.has(i) || s.price===0;
+      html += `<div class="skin-card ${unlocked ? '' : 'locked'}" data-idx="${i}">
+                 <div style="height:40px;border-radius:6px;background:${s.fill};border:2px solid ${s.stroke}"></div>
+                 <div style="font-weight:700;margin-top:6px">${s.id}</div>
+                 <div class="badge">${unlocked ? (i===player.colorIndex ? 'Equipped' : 'Equip') : s.price+' ✦'}</div>
+               </div>`;
+    }
+    html += `</div>
+      <div style="margin-top:10px"><button id="closeShop">Close</button></div>`;
+    const p = showPanel(html);
+    p.querySelector('#closeShop').onclick = ()=>{ hideOverlay(); updateTopBar(); };
+    p.querySelectorAll('.skin-card').forEach(card=>{
+      card.onclick = ()=>{
+        const idx = parseInt(card.dataset.idx);
+        const s = skins[idx];
+        const unlocked = unlockedSkins.has(idx) || s.price===0;
+        if(unlocked){
+          player.colorIndex = idx; saveSkinSel(); updateShopPanel(); updateTopBar(); tinyClick();
+        } else {
+          if(totalCurrency >= s.price){
+            totalCurrency -= s.price; localStorage.setItem('dd_ufo_currency', totalCurrency.toString());
+            unlockedSkins.add(idx); localStorage.setItem('dd_ufo_skins', JSON.stringify(Array.from(unlockedSkins)));
+            player.colorIndex = idx; saveSkinSel(); updateShopPanel(); updateTopBar(); tinyClick();
+          } else {
+            if(confirm('Not enough currency. Watch an ad to unlock this skin now? (simulated)')) simulateRewardedAd(false, idx);
+          }
+        }
+      };
+    });
+  }
+
+})();
+</script>
+</body>
+</html>
