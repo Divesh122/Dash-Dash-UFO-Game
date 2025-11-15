@@ -72,6 +72,12 @@ export default function App() {
     }
   });
 
+  // Ref to hold the latest game state for the game loop and callbacks
+  const gameStateRef = useRef(gameState);
+  useEffect(() => {
+    gameStateRef.current = gameState;
+  }, [gameState]);
+
   const [panel, setPanel] = useState<PanelType>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [newHigh, setNewHigh] = useState(false);
@@ -102,7 +108,7 @@ export default function App() {
   let nextId = useRef(0);
   
   const playSFX = useCallback((freq: number, dur = 0.08, type: OscillatorType = 'sine', vol = 0.1) => {
-    if (!gameState.sound || !audioCtx) return;
+    if (!gameStateRef.current.sound || !audioCtx) return;
     try {
       const o = audioCtx.createOscillator();
       const g = audioCtx.createGain();
@@ -115,7 +121,7 @@ export default function App() {
       o.start(0);
       o.stop(audioCtx.currentTime + dur);
     } catch (e) { console.error(e) }
-  }, [gameState.sound]);
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -143,142 +149,41 @@ export default function App() {
         });
     }
   }
-  
-  const startGame = useCallback(() => {
-    cleanupTimeouts();
-    setPanel(null);
-    setShowNewBestUI(false);
-    setGameState(prev => ({
-        ...defaultState(prev),
-        status: 'playing', paused: false, score: 0, lives: 1, elapsed: 0,
-        speed: 1 + prev.upgrades.speedStart * 0.2, combo: 0, invincibleTimer: 0, starRushTimer: 0,
-        player: { ...prev.player, lane: 1, targetLane: 1, y: laneYs[1], trail: [] },
-        dailyChallenge: { ...prev.dailyChallenge, progress: 0 }
-    }));
-    obstacles.current = [];
-    powerups.current = [];
-    particles.current = [];
-    stars.current = [];
-    starsCollectedThisRun.current = 0;
-    comboTimer.current = 0;
-    slowMo.current = 0;
-    lastTime.current = performance.now();
-    if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
-    animationFrameId.current = requestAnimationFrame(gameLoop);
-  }, []);
-
-  const goToMenu = useCallback(() => {
-    setPanel(null);
-    setShowNewBestUI(false);
-    setGameState(prev => ({
-        ...defaultState(prev),
-        status: 'idle',
-    }));
-    obstacles.current = [];
-    powerups.current = [];
-    particles.current = [];
-    stars.current = [];
-    if (animationFrameId.current) {
-        cancelAnimationFrame(animationFrameId.current);
-        animationFrameId.current = null;
-    }
-    // Rerender once to clear canvas
-    requestAnimationFrame(() => {
-        const canvas = canvasRef.current;
-        const ctx = canvas?.getContext('2d');
-        if(!canvas || !ctx) return;
-        const DPR = window.devicePixelRatio || 1;
-        const W = canvas.width / DPR;
-        const H = canvas.height / DPR;
-        ctx.save();
-        ctx.scale(DPR, DPR);
-        ctx.clearRect(0,0, W, H);
-        ctx.fillStyle = '#040712'; ctx.fillRect(0, 0, W, H);
-        ctx.restore();
-    });
-  }, []);
-
-  const changeLane = useCallback((dir: number) => {
-    if (gameState.status !== 'playing' || gameState.paused) return;
-    setGameState(prev => {
-        const newLane = Math.max(0, Math.min(CONFIG.lanes - 1, prev.player.lane + dir));
-        if (newLane !== prev.player.lane) {
-            playSFX(880, 0.06);
-            return { ...prev, player: { ...prev.player, targetLane: newLane, lane: newLane } };
-        }
-        return prev;
-    });
-  }, [gameState.status, gameState.paused, playSFX]);
-
-  const togglePause = useCallback(() => {
-    if (gameState.status !== 'playing') return;
-    setGameState(prev => ({ ...prev, paused: !prev.paused }));
-    setPanel(p => p ? null : 'pause');
-  }, [gameState.status]);
 
   const endGame = useCallback(() => {
     cleanupTimeouts();
-    addPlayerExplosion(gameState.player);
-    setGameState(prev => {
-      const isNewHigh = prev.score > prev.best;
-      if (isNewHigh) {
-        setNewHigh(true);
-        setTimeout(() => setNewHigh(false), 3000);
-        showToast("Score submitted to Global Leaderboard!");
-      }
-      
-      const newTotalStars = prev.stars + starsCollectedThisRun.current;
-      const minLeaderboardScore = prev.leaderboard.length < 10 ? 0 : prev.leaderboard[9].score;
+    const gs = gameStateRef.current;
+    addPlayerExplosion(gs.player);
 
-      if (prev.score > 0 && prev.score > minLeaderboardScore) {
-          setShowNewBestUI(true);
-          setNewBestName(prev.lastPlayerName || 'UFO Pilot');
-      }
+    const isNewHigh = gs.score > gs.best;
+    if (isNewHigh) {
+      setNewHigh(true);
+      setTimeout(() => setNewHigh(false), 3000);
+      showToast("Score submitted to Global Leaderboard!");
+    }
+    
+    const minLeaderboardScore = gs.leaderboard.length < 10 ? 0 : gs.leaderboard[9].score;
 
-      return { 
-          ...prev, 
-          status: 'gameOver', 
-          best: isNewHigh ? Math.floor(prev.score) : prev.best,
-          stars: newTotalStars,
-      };
-    });
-    setTimeout(() => setPanel('revive'), 800);
-  }, [gameState.player]);
-
-  const handleSubmitScore = useCallback(() => {
-    if (!newBestName.trim()) {
-        showToast("Please enter a name!");
-        return;
+    if (gs.score > 0 && gs.score > minLeaderboardScore) {
+        setShowNewBestUI(true);
+        setNewBestName(gs.lastPlayerName || 'UFO Pilot');
     }
 
-    setGameState(prev => {
-        const newEntry = { score: Math.floor(prev.score), name: newBestName.trim(), date: new Date().toLocaleDateString() };
-        const newLeaderboard = [newEntry, ...prev.leaderboard].sort((a, b) => b.score - a.score).slice(0, 10);
-        return {
-            ...prev,
-            leaderboard: newLeaderboard,
-            lastPlayerName: newBestName.trim(),
-        };
-    });
-
-    setShowNewBestUI(false);
-    showToast("Score saved to local leaderboard!");
-  }, [newBestName]);
-
-  const revive = useCallback(() => {
-    setPanel(null);
-    setShowNewBestUI(false);
-    setGameState(prev => ({...prev, lives: 1, status: 'playing', speed: prev.speed * 0.8, invincibleTimer: 2 }));
-    obstacles.current = obstacles.current.filter(o => o.x > CONFIG.playerX + 200);
-    lastTime.current = performance.now();
-    if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
-    animationFrameId.current = requestAnimationFrame(gameLoop);
+    setGameState(prev => ({ 
+        ...prev, 
+        status: 'gameOver', 
+        best: isNewHigh ? Math.floor(gs.score) : gs.best,
+        stars: prev.stars + starsCollectedThisRun.current,
+    }));
+    setTimeout(() => setPanel('revive'), 800);
   }, []);
-
+  
   const gameLoop = useCallback((time: number) => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
+
+    const gameState = gameStateRef.current; // Always use the latest state from the ref
 
     let dt = (time - lastTime.current) / 1000;
     if (dt > 1/30) dt = 1/30; // Frame cap
@@ -294,6 +199,7 @@ export default function App() {
 
     if (gameState.status === 'playing') {
         setGameState(prev => {
+            // All state updates are based on 'prev' to ensure correctness
             let newScore = prev.score + effectiveDt * 50 * prev.speed * (1 + prev.combo * 0.05);
             let newElapsed = prev.elapsed + effectiveDt;
             let newCombo = prev.combo;
@@ -370,7 +276,7 @@ export default function App() {
             for (const p of powerups.current) {
                 if (!p.collected && Math.hypot(newPlayer.x - p.x, newPlayer.y - p.y) < 50) {
                     p.collected = true; playSFX(1200, 0.1);
-                    if (p.type === 'shield') return {...prev, lives: prev.lives + 1};
+                    if (p.type === 'shield') newInvincibleTimer = 5; // Use invincible timer for shield
                     if (p.type === 'starRush') newStarRushTimer = 5;
                     if (p.type === 'speed') {
                         newSpeed *= 1.5; 
@@ -411,17 +317,8 @@ export default function App() {
             if (isHit) {
                 playSFX(200, 0.2, 'sawtooth', 0.15);
                 shake.current = 20;
-                const newLives = prev.lives - 1;
-                
-                if (newLives <= 0) {
-                    endGame();
-                    return { ...prev, status: 'gameOver', lives: newLives, invincibleTimer: 0 };
-                }
-                
-                addPlayerExplosion(newPlayer);
-                obstacles.current = obstacles.current.filter(o => o.x > newPlayer.x + 150 || o.x < newPlayer.x - 150);
-
-                return { ...prev, lives: newLives, invincibleTimer: 1.5 };
+                endGame();
+                return { ...prev, status: 'gameOver', lives: 0, invincibleTimer: 0 };
             }
 
             return { ...prev, score: newScore, elapsed: newElapsed, combo: newCombo, speed: newSpeed, player: newPlayer, dailyChallenge: newDailyChallenge, stars: newStars, invincibleTimer: newInvincibleTimer, starRushTimer: newStarRushTimer };
@@ -455,7 +352,7 @@ export default function App() {
         });
         powerups.current.forEach(p => { 
             if(!p.collected) { 
-                ctx.fillStyle = p.type === 'shield' ? '#FFD700' : p.type === 'speed' ? '#FF4500' : p.type === 'slow' ? '#00FF88' : '#FFD700'; 
+                ctx.fillStyle = p.type === 'shield' ? '#7CE7FF' : p.type === 'speed' ? '#FF4500' : p.type === 'slow' ? '#00FF88' : '#FFD700'; 
                 ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 20; 
                 if (p.type === 'starRush') {
                     ctx.font = '30px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('🌟', p.x, p.y);
@@ -488,6 +385,15 @@ export default function App() {
             ctx.globalAlpha = 1;
             ctx.shadowBlur = 25;
             ctx.beginPath(); ctx.arc(gameState.player.x, gameState.player.y, 22, 0, Math.PI * 2); ctx.fill();
+            if (isInvincible) {
+                ctx.strokeStyle = '#7CE7FF';
+                ctx.lineWidth = 4;
+                ctx.globalAlpha = 0.5 + Math.sin(time / 50) * 0.5;
+                ctx.beginPath();
+                ctx.arc(gameState.player.x, gameState.player.y, 30, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.globalAlpha = 1;
+            }
             ctx.fillStyle = '#012345'; ctx.shadowBlur = 0;
             ctx.beginPath(); ctx.arc(gameState.player.x, gameState.player.y, 12, 0, Math.PI * 2); ctx.fill();
             ctx.strokeStyle = playerSkinColor; ctx.lineWidth = 2;
@@ -523,7 +429,111 @@ export default function App() {
 
     ctx.restore();
     animationFrameId.current = requestAnimationFrame(gameLoop);
-  }, [endGame, gameState.paused, gameState.status, playSFX]);
+  }, [endGame, playSFX]);
+  
+  const startGame = useCallback(() => {
+    cleanupTimeouts();
+    setPanel(null);
+    setShowNewBestUI(false);
+    setGameState(prev => ({
+        ...defaultState(prev),
+        status: 'playing', paused: false, score: 0, lives: 1, elapsed: 0,
+        speed: 1 + prev.upgrades.speedStart * 0.2, combo: 0, invincibleTimer: 0, starRushTimer: 0,
+        player: { ...prev.player, lane: 1, targetLane: 1, y: laneYs[1], trail: [] },
+        dailyChallenge: { ...prev.dailyChallenge, progress: 0 }
+    }));
+    obstacles.current = [];
+    powerups.current = [];
+    particles.current = [];
+    stars.current = [];
+    starsCollectedThisRun.current = 0;
+    comboTimer.current = 0;
+    slowMo.current = 0;
+    lastTime.current = performance.now();
+    if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
+    animationFrameId.current = requestAnimationFrame(gameLoop);
+  }, [gameLoop]);
+
+  const goToMenu = useCallback(() => {
+    setPanel(null);
+    setShowNewBestUI(false);
+    setGameState(prev => ({
+        ...defaultState(prev),
+        status: 'idle',
+    }));
+    obstacles.current = [];
+    powerups.current = [];
+    particles.current = [];
+    stars.current = [];
+    if (animationFrameId.current) {
+        cancelAnimationFrame(animationFrameId.current);
+        animationFrameId.current = null;
+    }
+    // Rerender once to clear canvas
+    requestAnimationFrame(() => {
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext('2d');
+        if(!canvas || !ctx) return;
+        const DPR = window.devicePixelRatio || 1;
+        const W = canvas.width / DPR;
+        const H = canvas.height / DPR;
+        ctx.save();
+        ctx.scale(DPR, DPR);
+        ctx.clearRect(0,0, W, H);
+        ctx.fillStyle = '#040712'; ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+    });
+  }, []);
+
+  const changeLane = useCallback((dir: number) => {
+    const gs = gameStateRef.current;
+    if (gs.status !== 'playing' || gs.paused) return;
+    setGameState(prev => {
+        const newLane = Math.max(0, Math.min(CONFIG.lanes - 1, prev.player.lane + dir));
+        if (newLane !== prev.player.lane) {
+            playSFX(880, 0.06);
+            return { ...prev, player: { ...prev.player, targetLane: newLane, lane: newLane } };
+        }
+        return prev;
+    });
+  }, [playSFX]);
+
+  const togglePause = useCallback(() => {
+    const gs = gameStateRef.current;
+    if (gs.status !== 'playing') return;
+    setGameState(prev => ({ ...prev, paused: !prev.paused }));
+    setPanel(p => p ? null : 'pause');
+  }, []);
+
+  const handleSubmitScore = useCallback(() => {
+    if (!newBestName.trim()) {
+        showToast("Please enter a name!");
+        return;
+    }
+
+    setGameState(prev => {
+        const newEntry = { score: Math.floor(prev.score), name: newBestName.trim(), date: new Date().toLocaleDateString() };
+        const newLeaderboard = [newEntry, ...prev.leaderboard].sort((a, b) => b.score - a.score).slice(0, 10);
+        return {
+            ...prev,
+            leaderboard: newLeaderboard,
+            lastPlayerName: newBestName.trim(),
+        };
+    });
+
+    setShowNewBestUI(false);
+    showToast("Score saved to local leaderboard!");
+  }, [newBestName]);
+
+  const revive = useCallback(() => {
+    setPanel(null);
+    setShowNewBestUI(false);
+    setGameState(prev => ({...prev, lives: 1, status: 'playing', speed: prev.speed * 0.8, invincibleTimer: 2 }));
+    obstacles.current = obstacles.current.filter(o => o.x > CONFIG.playerX + 200);
+    lastTime.current = performance.now();
+    if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
+    animationFrameId.current = requestAnimationFrame(gameLoop);
+  }, [gameLoop]);
 
   useEffect(() => {
     const handleResize = () => { if (canvasRef.current) { const DPR = window.devicePixelRatio || 1; const rect = canvasRef.current.getBoundingClientRect(); canvasRef.current.width = rect.width * DPR; canvasRef.current.height = rect.height * DPR; updateLanes(rect.height); }};
@@ -534,7 +544,7 @@ export default function App() {
 
   useEffect(() => {
     animationFrameId.current = requestAnimationFrame(gameLoop);
-    return () => { if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current); };
+    return () => { if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current); cleanupTimeouts() };
   }, [gameLoop]);
   
   useEffect(() => {
@@ -545,14 +555,24 @@ export default function App() {
 
   useEffect(() => {
     try {
+      // Exclude volatile state from being saved
       const { status, paused, score, combo, lives, elapsed, speed, player, invincibleTimer, starRushTimer, ...rest } = gameState;
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...rest, player: { skin: player.skin }}));
-    } catch (e) {}
-  }, [gameState.best, gameState.stars, gameState.sound, gameState.achievements, gameState.upgrades, gameState.player.skin, gameState.unlockedSkins, gameState.dailyChallenge, gameState.leaderboard, gameState.tutorial, gameState.lastPlayerName]);
+    } catch (e) {
+        console.error("Failed to save state:", e);
+    }
+  }, [gameState]);
   
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     initAudio(); touchY.current = e.clientY;
-    if (gameState.status === 'idle') { if (gameState.tutorial) { setPanel('tutorial'); setGameState(p => ({...p, tutorial: false})); } else { startGame(); } }
+    if (gameStateRef.current.status === 'idle') { 
+        if (gameStateRef.current.tutorial) { 
+            setPanel('tutorial'); 
+            setGameState(p => ({...p, tutorial: false})); 
+        } else { 
+            startGame(); 
+        } 
+    }
   };
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => { if (Math.abs(touchY.current - e.clientY) > 20) { changeLane(touchY.current > e.clientY ? -1 : 1); }};
 
@@ -633,7 +653,8 @@ export default function App() {
   }
   
   const handleShare = useCallback(async () => {
-    const score = Math.floor(gameState.score);
+    const gs = gameStateRef.current;
+    const score = Math.floor(gs.score);
     const gameUrl = 'https://divesh122.github.io/UFO-Dash/';
     const text = `I scored ${score} in UFO Dash! Can you beat my score? 🛸 #UFODash`;
     const textWithUrl = `I scored ${score} in UFO Dash! Play here: ${gameUrl} 🛸 #UFODash`;
@@ -666,7 +687,7 @@ export default function App() {
             showToast("Sharing failed.");
          }
     }
-  }, [gameState.score]);
+  }, []);
   
   const handleOpenGlobalLeaderboard = useCallback(() => {
     setPanel('global_leaderboard');
@@ -734,7 +755,6 @@ export default function App() {
         onUpgradeMagnet={() => handleUpgrade('magnet')}
         onUpgradeSpeed={() => handleUpgrade('speedStart')}
         onShare={handleShare}
-        // FIX: Corrected typo in function name from `handleOpenGlobal leaderboard` to `handleOpenGlobalLeaderboard`. This also resolves subsequent parsing errors.
         onOpenGlobalLeaderboard={handleOpenGlobalLeaderboard}
         showNewBestUI={showNewBestUI}
         newBestName={newBestName}
